@@ -236,6 +236,75 @@ describe('settling up', () => {
     expect(pairwise(state)).toEqual([{ from: 'm1', to: 'm0', amountCents: 200 }]);
   });
 
+  /** A ledger where each entry is one person paying for one other person. */
+  function lent(...loans: [payer: string, guest: string, cents: number][]) {
+    const device = new TestDevice('aaaa');
+    return fold([
+      device.emit({ t: 'group.init', name: 'Trip', currency: 'EUR' }),
+      ...['m0', 'm1', 'm2'].map((id) => device.emit({ t: 'member.add', memberId: id, name: id })),
+      ...loans.map(([payer, guest, cents], i) =>
+        device.emit({
+          t: 'expense.create',
+          expenseId: `e${i}`,
+          fields: {
+            description: 'Lent',
+            totalCents: cents,
+            date: '2026-08-11',
+            payers: [{ memberId: payer, amountCents: cents }],
+            split: { mode: 'equal', among: [guest] },
+          },
+        }),
+      ),
+    ]);
+  }
+
+  it('asks for nothing more once the shortest plan has been paid', () => {
+    // m1 owes m0, m2 owes m1. The shortest plan sends m2 straight to m0 —
+    // two people with no debt between them — and everybody is square.
+    const paid = {
+      id: 's0',
+      fromMemberId: 'm2',
+      toMemberId: 'm0',
+      amountCents: 1000,
+      date: '2026-08-12',
+      note: '',
+      deleted: false,
+    };
+    const state = { ...lent(['m0', 'm1', 1000], ['m1', 'm2', 1000]), settlements: [paid] };
+
+    expect(pairwise(state)).toEqual([]);
+  });
+
+  it('takes only the circular part out of debts that run in a circle', () => {
+    // m1 owes m0 10, m2 owes m1 10, m0 owes m2 4: four euros go all the way
+    // round and back, and the rest is still owed to whoever paid.
+    const state = lent(['m0', 'm1', 1000], ['m1', 'm2', 1000], ['m2', 'm0', 400]);
+
+    expect(pairwise(state)).toEqual([
+      { from: 'm1', to: 'm0', amountCents: 600 },
+      { from: 'm2', to: 'm1', amountCents: 600 },
+    ]);
+  });
+
+  it('is square in both modes whichever plan was paid', () => {
+    fc.assert(
+      fc.property(arbLog, (log) => {
+        const state = fold(log);
+        const paid = simplify(balances(state)).map((transfer, i) => ({
+          id: `paid${i}`,
+          fromMemberId: transfer.from,
+          toMemberId: transfer.to,
+          amountCents: transfer.amountCents,
+          date: '2026-08-12',
+          note: '',
+          deleted: false,
+        }));
+        const after = { ...state, settlements: [...state.settlements, ...paid] };
+        expect(pairwise(after)).toEqual([]);
+      }),
+    );
+  });
+
   it('sorts the plan the same way on every device', () => {
     fc.assert(
       fc.property(arbLog, (log) => {

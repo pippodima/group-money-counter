@@ -69,6 +69,61 @@ export function simplify(net: Balances): Transfer[] {
   return sortTransfers(transfers);
 }
 
+/** A set of payments that starts and ends with the same person, if there is one. */
+function findCycle(transfers: readonly Transfer[]): Transfer[] | undefined {
+  /** People already followed to the end without coming back round. */
+  const cleared = new Set<MemberId>();
+
+  const follow = (memberId: MemberId, path: readonly Transfer[]): Transfer[] | undefined => {
+    const start = path.findIndex((step) => step.from === memberId);
+    if (start >= 0) return path.slice(start);
+    if (cleared.has(memberId)) return undefined;
+
+    for (const transfer of transfers) {
+      if (transfer.from !== memberId) continue;
+      const cycle = follow(transfer.to, [...path, transfer]);
+      if (cycle) return cycle;
+    }
+    cleared.add(memberId);
+    return undefined;
+  };
+
+  for (const transfer of transfers) {
+    const cycle = follow(transfer.from, []);
+    if (cycle) return cycle;
+  }
+  return undefined;
+}
+
+/**
+ * Takes out money that would only travel in a circle.
+ *
+ * Every payment in a cycle shrinks by the smallest of them, which leaves each
+ * person's balance where it was. Payments only ever get smaller or vanish, so
+ * nobody is asked to pay someone they were not already paying.
+ *
+ * What is left has no cycles, and that is what makes "all square" reliable: if
+ * anybody still had to pay, someone would pay without being paid, and so could
+ * not have a balance of zero.
+ *
+ * Expects sorted transfers, so that every device breaks the same cycle first.
+ */
+function cancelCycles(transfers: readonly Transfer[]): Transfer[] {
+  let left = [...transfers];
+  for (let cycle = findCycle(left); cycle; cycle = findCycle(left)) {
+    const inCycle = new Set(cycle);
+    const circling = Math.min(...cycle.map((transfer) => transfer.amountCents));
+    left = left
+      .map((transfer) =>
+        inCycle.has(transfer)
+          ? { ...transfer, amountCents: transfer.amountCents - circling }
+          : transfer,
+      )
+      .filter((transfer) => transfer.amountCents > 0);
+  }
+  return left;
+}
+
 /**
  * Who owes whom, straight from the expenses, with no transitive shortcuts.
  *
@@ -77,6 +132,11 @@ export function simplify(net: Balances): Transfer[] {
  * net positions sum to exactly zero and can be cleared with whole cents. The
  * resulting debts are then accumulated, and opposing debts between the same
  * two people cancel — but nothing is ever routed through a third party.
+ *
+ * Debts that run in a circle cancel too. They appear in ordinary use: pay the
+ * shortest plan and money moves between people with no debt between them, so
+ * read back per expense it leaves everyone owing the next person round, in a
+ * group whose balances are all zero.
  *
  * Settling per expense rather than per member is what keeps this exact. An
  * earlier version apportioned each debtor's share back across the payers
@@ -131,7 +191,7 @@ export function pairwise(state: LedgerState): Transfer[] {
     }
   }
 
-  return sortTransfers(transfers);
+  return cancelCycles(sortTransfers(transfers));
 }
 
 /** Applies a settlement plan to a set of balances. Used to prove a plan clears. */

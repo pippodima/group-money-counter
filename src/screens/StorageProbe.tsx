@@ -12,8 +12,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { countEvents, getMeta, setMeta } from '../db/database.js';
-import { getDeviceId } from '../db/device.js';
+import { countEvents, getDeviceId, getMeta, setMeta } from '../db/database.js';
 
 const PROBE_KEY = 'storageProbe';
 const MAX_VISITS = 200;

@@ -155,6 +155,106 @@ describe('the ledger store', () => {
   });
 });
 
+describe('event ids', () => {
+  // An id used twice is silent data loss: merge is a union by id, so whoever
+  // holds the first event throws the second away as something it already has.
+
+  it('are not reused after a group is deleted', async () => {
+    const anna = await newDevice();
+    await anna.createGroup('Trial', 'EUR', ['Anna', 'Marco']);
+
+    const marco = await newDevice();
+    await marco.merge(anna.activeEnvelopes());
+
+    await anna.deleteGroup(anna.ledgerView().groupId as string);
+    const lisbon = await anna.createGroup('Lisbon', 'EUR', ['Anna', 'Marco', 'Sara']);
+
+    await marco.merge(anna.activeEnvelopes());
+    await marco.setActiveGroup(lisbon);
+
+    const { state } = marco.ledgerView();
+    expect(state.group?.name).toBe('Lisbon');
+    expect(state.members.map((member) => member.name)).toEqual(['Anna', 'Marco', 'Sara']);
+  });
+
+  it('are not reused after a group is deleted and the app reopened', async () => {
+    const store = await newDevice();
+    await store.createGroup('Trial', 'EUR', ['Anna', 'Marco']);
+    const spent = store.allEnvelopes().map((envelope) => envelope.id);
+    await store.deleteGroup(store.ledgerView().groupId as string);
+
+    const reopened = await relaunch();
+    await reopened.createGroup('Lisbon', 'EUR', ['Anna', 'Marco']);
+
+    const ids = reopened.allEnvelopes().map((envelope) => envelope.id);
+    expect(ids).toHaveLength(3);
+    expect(ids.filter((id) => spent.includes(id))).toEqual([]);
+  });
+
+  it('leave room for a backup of the deleted group to be restored', async () => {
+    const store = await newDevice();
+    await store.createGroup('Trial', 'EUR', ['Anna', 'Marco']);
+    await store.append(dinner);
+    const trial = store.ledgerView().groupId as string;
+    const backup = [...store.activeEnvelopes()];
+
+    await store.deleteGroup(trial);
+    await store.createGroup('Lisbon', 'EUR', ['Anna']);
+    await store.merge(backup);
+
+    expect(store.ledgerView().groups).toMatchObject([
+      { name: 'Trial', expenses: 1 },
+      { name: 'Lisbon', expenses: 0 },
+    ]);
+  });
+
+  it('start afresh on an install that deleted a group before ids were protected', async () => {
+    // Versions before this one kept only a device id, so there is no telling
+    // which of its sequence numbers are already on someone else's phone.
+    globalThis.indexedDB = new IDBFactory();
+    const store = await loadStore();
+    const { setMeta } = await import('../db/database.js');
+    await setMeta('deviceId', 'aaaaaaaaaaaaaaaa');
+
+    await store.initLedger();
+    await store.createGroup('Lisbon', 'EUR', ['Anna']);
+
+    const authors = new Set(store.allEnvelopes().map((envelope) => envelope.id.split(':')[0]));
+    expect(authors.size).toBe(1);
+    expect(authors.has('aaaaaaaaaaaaaaaa')).toBe(false);
+  });
+
+  it('stay distinct when two changes are made at once', async () => {
+    // Renaming someone and tapping Hide does this: the blur and the click
+    // each write, and neither waits for the other.
+    const store = await newDevice();
+    await seedGroup(store);
+
+    await Promise.all([
+      store.append({ t: 'member.rename', memberId: 'm0', name: 'Annarita' }),
+      store.append({ t: 'member.deactivate', memberId: 'm1' }),
+    ]);
+
+    const reopened = await relaunch();
+    expect(reopened.ledgerView().state.members).toMatchObject([
+      { name: 'Annarita', active: true },
+      { name: 'Marco', active: false },
+    ]);
+  });
+
+  it('stay distinct when the app is open in two tabs', async () => {
+    const first = await newDevice();
+    await seedGroup(first);
+    const second = await relaunch();
+
+    await first.append(dinner);
+    await second.append({ ...dinner, expenseId: 'e2' });
+
+    const reopened = await relaunch();
+    expect(reopened.ledgerView().state.expenses.map((expense) => expense.id)).toEqual(['e1', 'e2']);
+  });
+});
+
 describe('merging between devices', () => {
   it('takes in what is new and ignores what it already has', async () => {
     const anna = await newDevice();
@@ -288,6 +388,16 @@ describe('several groups on one device', () => {
     expect(store.ledgerView().state.expenses).toHaveLength(0);
     await store.setActiveGroup(lisbon);
     expect(store.ledgerView().state.expenses).toHaveLength(1);
+  });
+
+  it('files a change under the group it names, without opening it', async () => {
+    const lisbon = store.ledgerView().groupId as string;
+    const ski = await store.createGroup('Ski trip', 'CHF', ['Anna']);
+
+    await store.appendTo(lisbon, { t: 'group.rename', name: 'Lisboa' });
+
+    expect(store.ledgerView().groupId).toBe(ski);
+    expect(store.ledgerView().groups.map((group) => group.name)).toEqual(['Lisboa', 'Ski trip']);
   });
 
   it('shares only the open group, never the others', async () => {

@@ -182,6 +182,12 @@ envelopes with the same id are byte-identical and there is nothing to compare or
 Union is idempotent, commutative, and associative — sync as many times as you like, in any
 order, from any direction.
 
+The other side of that is that **an id must never be used twice**: the second event would be
+dropped as already known, with nothing to show for it. `seq` is one past the highest this
+device has in the log, but never below a stored floor, because deleting a group takes events
+out of the log that other phones still hold. The number is read and the events are written in
+one IndexedDB transaction, so two writers — or two tabs — cannot be given the same one.
+
 ### Fold
 
 ```
@@ -316,6 +322,11 @@ Build a debt matrix directly from expenses — `owed[debtor][creditor] += share`
 each pair against each other (`A→B` cancels against `B→A`) but perform **no transitive
 simplification**. Both modes must reduce every balance to zero when applied; that's a test.
 
+The one exception is a debt that runs in a circle (A→B→C→A): each payment in it shrinks by the
+smallest. That moves no balance and sends nobody to anyone new, and it guarantees the plan is
+empty when everybody is square. Circles are routine rather than exotic — settling with the
+simplified plan and then switching mode produces them.
+
 ---
 
 ## 7. QR sync
@@ -416,7 +427,7 @@ subsequent sync.
 | Store | Key | Notes |
 |---|---|---|
 | `events` | `id` | index `by-group-hlc` on `[groupId, hlc]` |
-| `meta` | key | `deviceId`, HLC state, dismissed duplicate pairs |
+| `meta` | key | `device` (id and sequence floor, §3), active group, dismissed duplicate pairs |
 
 Groups, expenses and balances are all derived. The event log is the only durable truth.
 

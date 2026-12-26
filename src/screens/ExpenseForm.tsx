@@ -2,11 +2,11 @@
 
 import { useMemo, useState } from 'react';
 import type { Event } from '../core/events.js';
-import { sharesOf } from '../core/split.js';
+import { participantsOf, sharesOf } from '../core/split.js';
 import type { Cents, ExpenseFields, MemberId, Split } from '../core/types.js';
 import { validateExpense } from '../core/validate.js';
 import { today } from '../lib/day.js';
-import { formatMoney, parseMoney, toAmountInput } from '../lib/money.js';
+import { formatMoney, parseMoney, parseWeight, toAmountInput } from '../lib/money.js';
 import { back, navigate } from '../lib/router.js';
 import { append, newId, useLedger } from '../store/ledger.js';
 import { Field, Problems, Screen } from '../ui/Chrome.js';
@@ -42,7 +42,9 @@ export function ExpenseForm({ expenseId }: { expenseId?: string | undefined }) {
   // Inactive members stay selectable if they are already part of this expense,
   // so editing an old entry cannot silently drop someone.
   const involved = new Set(
-    existing ? [...existing.payers.map((payer) => payer.memberId)] : [],
+    existing
+      ? [...existing.payers.map((payer) => payer.memberId), ...participantsOf(existing.split)]
+      : [],
   );
   const members = state.members.filter((member) => member.active || involved.has(member.id));
 
@@ -105,7 +107,7 @@ export function ExpenseForm({ expenseId }: { expenseId?: string | undefined }) {
           : {
               mode: 'weights',
               weights: Object.fromEntries(
-                chosen.map((id) => [id, Number(weights[id] ?? '1') || 0]),
+                chosen.map((id) => [id, parseWeight(weights[id] ?? '1') ?? 0]),
               ),
               display: mode === 'percent' ? 'percent' : 'shares',
             };
@@ -150,7 +152,7 @@ export function ExpenseForm({ expenseId }: { expenseId?: string | undefined }) {
 
   const weightTotal = members
     .filter((member) => selected.has(member.id))
-    .reduce((sum, member) => sum + (Number(weights[member.id] ?? '1') || 0), 0);
+    .reduce((sum, member) => sum + (parseWeight(weights[member.id] ?? '1') ?? 0), 0);
 
   function toggle(memberId: MemberId) {
     setSelected((current) => {
@@ -163,7 +165,18 @@ export function ExpenseForm({ expenseId }: { expenseId?: string | undefined }) {
 
   async function save() {
     const known = new Set(state.members.map((member) => member.id));
-    const found = validateExpense(fields, known);
+    // Checked here because `fields` has already had to call these zero.
+    const unreadable =
+      fields.split.mode === 'weights'
+        ? members.filter(
+            (member) =>
+              selected.has(member.id) && parseWeight(weights[member.id] ?? '1') === null,
+          )
+        : [];
+    const found = [
+      ...validateExpense(fields, known),
+      ...unreadable.map((member) => `The share for ${member.name} is not a number.`),
+    ];
     setProblems(found);
     if (found.length > 0) return;
 

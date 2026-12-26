@@ -5,19 +5,19 @@ import type { Expense } from '../core/types.js';
 import { compareDayDescending, formatDayRelative } from '../lib/day.js';
 import { formatMoney } from '../lib/money.js';
 import { navigate } from '../lib/router.js';
-import { append, useLedger } from '../store/ledger.js';
+import { appendTo, useLedger } from '../store/ledger.js';
 import { Empty, Screen } from '../ui/Chrome.js';
 import { GroupSwitcher } from '../ui/GroupSwitcher.js';
 import { SwipeRow } from '../ui/SwipeRow.js';
 import { UndoBar, usePendingDelete } from '../ui/Undo.js';
 
 export function Expenses() {
-  const { state } = useLedger();
+  const { state, groupId } = useLedger();
   const currency = state.group?.currency ?? 'EUR';
   const names = new Map(state.members.map((member) => [member.id, member.name]));
 
-  const { pending, remove, undo } = usePendingDelete((expenseId) =>
-    append({ t: 'expense.delete', expenseId }),
+  const { pending, remove, undo } = usePendingDelete((expense) =>
+    appendTo(expense.groupId, { t: 'expense.delete', expenseId: expense.id }),
   );
 
   // A pending row is hidden immediately, though nothing is written until the
@@ -73,7 +73,11 @@ export function Expenses() {
                     <SwipeRow
                       label={`Delete ${expense.description}`}
                       onDelete={() =>
-                        remove({ id: expense.id, description: expense.description })
+                        remove({
+                          id: expense.id,
+                          groupId: groupId as string,
+                          description: expense.description,
+                        })
                       }
                     >
                       <button type="button" onClick={() => navigate(`/expense/${expense.id}`)}>

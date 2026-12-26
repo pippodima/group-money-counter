@@ -12,7 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 type Store = typeof import('../store/ledger.js');
 
@@ -261,6 +261,29 @@ describe('with a ledger', () => {
     expect(store.ledgerView().state.expenses[0]?.deleted).toBe(true);
   });
 
+  it('deletes from the group it was swiped in, even after switching to another', async () => {
+    const lisbon = store.ledgerView().groupId as string;
+    await act(async () => {
+      await store.createGroup('Ski trip', 'CHF', ['Anna']);
+      await store.setActiveGroup(lisbon);
+    });
+    await launch('/');
+
+    const remove = await screen.findByRole('button', { name: /delete Pastéis de nata/i });
+    await act(async () => remove.click());
+    await act(async () => screen.getByRole('button', { name: /next group/i }).click());
+    expect(await screen.findByRole('heading', { name: 'Ski trip' })).toBeDefined();
+
+    // Leaving the screen closes the undo window.
+    await act(async () => {
+      cleanup();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    const written = store.allEnvelopes().filter(({ body }) => body.t === 'expense.delete');
+    expect(written.map((envelope) => envelope.groupId)).toEqual([lisbon]);
+  });
+
   it('still exposes the storage probe', async () => {
     await launch('/probe');
     expect(await screen.findByText(/milestone 0/i)).toBeDefined();
@@ -269,6 +292,71 @@ describe('with a ledger', () => {
   it('falls back to the expense list for an unknown route', async () => {
     await launch('/nonsense');
     expect(await screen.findByRole('heading', { name: 'Lisbon weekend' })).toBeDefined();
+  });
+});
+
+describe('editing how an expense is split', () => {
+  beforeEach(seed);
+
+  const saved = () => store.ledgerView().state.expenses[0];
+
+  async function save() {
+    await act(async () => screen.getByRole('button', { name: /save changes/i }).click());
+  }
+
+  async function typeShare(name: string, value: string) {
+    const shares = await screen.findByRole('button', { name: 'Shares' });
+    await act(async () => shares.click());
+    const row = screen.getByRole('checkbox', { name }).closest('.rowline') as HTMLElement;
+    fireEvent.change(within(row).getByRole('textbox'), { target: { value } });
+  }
+
+  it('keeps someone hidden since in the split when only the description changes', async () => {
+    await act(async () => {
+      await store.append({ t: 'member.deactivate', memberId: 'm2' });
+    });
+    await launch('/expense/e1');
+
+    fireEvent.change(await screen.findByDisplayValue('Pastéis de nata'), {
+      target: { value: 'Pastéis' },
+    });
+    await save();
+
+    await waitFor(() => expect(saved()?.description).toBe('Pastéis'));
+    expect(saved()?.split).toEqual({ mode: 'equal', among: ['m0', 'm1', 'm2'] });
+  });
+
+  it('does not offer a hidden person for a new expense', async () => {
+    await act(async () => {
+      await store.append({ t: 'member.deactivate', memberId: 'm2' });
+    });
+    await launch('/new');
+
+    await screen.findByRole('heading', { name: /new expense/i });
+    expect(screen.queryByText('Sara')).toBeNull();
+  });
+
+  it('takes a decimal comma in a share, as an Italian keypad types it', async () => {
+    await launch('/expense/e1');
+    await typeShare('Sara', '0,5');
+    await save();
+
+    await waitFor(() =>
+      expect(saved()?.split).toEqual({
+        mode: 'weights',
+        weights: { m0: 1, m1: 1, m2: 0.5 },
+        display: 'shares',
+      }),
+    );
+  });
+
+  it('refuses a share it cannot read, rather than charging nothing for it', async () => {
+    await launch('/expense/e1');
+    await typeShare('Sara', '1,5,0');
+    await save();
+
+    expect(screen.getByRole('alert').textContent).toMatch(/Sara/);
+    expect(saved()?.split.mode).toBe('equal');
   });
 });
 

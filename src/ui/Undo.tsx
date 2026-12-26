@@ -11,15 +11,18 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { GroupId } from '../core/types.js';
 
 const WINDOW_MS = 6000;
 
 export interface Pending {
   id: string;
+  /** Where it was deleted. The screen may show another group by the time it is written. */
+  groupId: GroupId;
   description: string;
 }
 
-export function usePendingDelete(commit: (id: string) => void | Promise<void>) {
+export function usePendingDelete(commit: (pending: Pending) => void | Promise<void>) {
   const [pending, setPending] = useState<Pending | undefined>();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const latest = useRef(commit);
@@ -45,7 +48,7 @@ export function usePendingDelete(commit: (id: string) => void | Promise<void>) {
     const current = outstanding.current;
     outstanding.current = undefined;
     setPending(undefined);
-    if (current) void latest.current(current.id);
+    if (current) void latest.current(current);
   }, []);
 
   const remove = useCallback(
@@ -58,7 +61,7 @@ export function usePendingDelete(commit: (id: string) => void | Promise<void>) {
         timer.current = undefined;
         outstanding.current = undefined;
         setPending(undefined);
-        void latest.current(next.id);
+        void latest.current(next);
       }, WINDOW_MS);
     },
     [flush],

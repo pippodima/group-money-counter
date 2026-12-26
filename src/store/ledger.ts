@@ -5,23 +5,24 @@
  * one ledger per app, and `useSyncExternalStore` gives components a
  * consistent view of it without a provider tree.
  *
- * Every mutation goes through `append`, which stamps events with the local
+ * Every mutation goes through `appendTo`, which stamps events with the local
  * clock, writes them, and refolds. There is no other way to change state.
  */
 
 import { useSyncExternalStore } from 'react';
-import { type Envelope, type Event, envelopeId, nextSeq } from '../core/events.js';
+import { type Envelope, type Event, envelopeId } from '../core/events.js';
 import { fold, groupsIn } from '../core/fold.js';
 import { type Hlc, decodeHlc, encodeHlc, hlcReceive, hlcSend, initialHlc } from '../core/hlc.js';
 import { EMPTY_STATE, type GroupId, type LedgerState } from '../core/types.js';
 import {
   appendEvents,
+  appendOwnEvents,
   deleteGroupEvents,
+  getDeviceId,
   getMeta,
   readAllEvents,
   setMeta,
 } from '../db/database.js';
-import { getDeviceId } from '../db/device.js';
 
 /** Enough of a group to list and pick it, without folding it twice. */
 export interface GroupSummary {
@@ -154,9 +155,9 @@ export async function setActiveGroup(id: GroupId): Promise<void> {
 /**
  * Starts a new group and makes it active.
  *
- * The id is minted here rather than inside `append`, so that the very first
- * events already belong to it — otherwise creating a second group would file
- * its `group.init` under the first.
+ * The id is minted here and named explicitly, so that the very first events
+ * already belong to it — otherwise creating a second group would file its
+ * `group.init` under the first.
  */
 export async function createGroup(
   name: string,
@@ -164,9 +165,8 @@ export async function createGroup(
   memberNames: readonly string[],
 ): Promise<GroupId> {
   const id = newId();
-  groupId = id;
-  await setMeta(ACTIVE_GROUP, id);
-  await append(
+  await appendTo(
+    id,
     { t: 'group.init', name, currency },
     ...memberNames.map((memberName): Event => ({
       t: 'member.add',
@@ -174,6 +174,7 @@ export async function createGroup(
       name: memberName,
     })),
   );
+  await setActiveGroup(id);
   return id;
 }
 
@@ -202,31 +203,34 @@ export async function deleteGroup(id: GroupId): Promise<number> {
   return removed;
 }
 
+/** Appends events to the group on screen, or to a new one if there is none. */
+export async function append(...events: readonly Event[]): Promise<void> {
+  await appendTo(groupId ?? newId(), ...events);
+}
+
 /**
- * Appends events to the log, atomically as far as the caller is concerned.
+ * Appends events to a given group, atomically as far as the caller is concerned.
  *
  * Several events are often one user action — creating a group also adds its
  * members — so they are stamped and written together.
+ *
+ * Anything written later than the tap that caused it must come through here
+ * rather than `append`: by then the group on screen may be a different one.
  */
-export async function append(...events: readonly Event[]): Promise<void> {
+export async function appendTo(target: GroupId, ...events: readonly Event[]): Promise<void> {
   if (events.length === 0) return;
 
-  const target = groupId ?? newId();
-  let seq = nextSeq(envelopes, deviceId);
-
-  const fresh = events.map((body) => {
-    clock = hlcSend(clock, Date.now());
-    return {
-      id: envelopeId(deviceId, seq++),
-      hlc: encodeHlc(clock),
-      groupId: target,
-      body,
-    } satisfies Envelope;
+  const fresh = await appendOwnEvents((id, firstSeq) => {
+    deviceId = id;
+    clock = { ...clock, node: id };
+    return events.map((body, i): Envelope => {
+      clock = hlcSend(clock, Date.now());
+      return { id: envelopeId(id, firstSeq + i), hlc: encodeHlc(clock), groupId: target, body };
+    });
   });
 
-  await appendEvents(fresh);
   envelopes = [...envelopes, ...fresh];
-  if (groupId !== target) {
+  if (groupId === undefined) {
     groupId = target;
     await setMeta(ACTIVE_GROUP, target);
   }

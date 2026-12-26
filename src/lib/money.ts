@@ -59,6 +59,21 @@ export function parseMoney(input: string): Cents | null {
   return negative ? -cents : cents;
 }
 
+/**
+ * Reads a share or a percentage typed by a human.
+ *
+ * Takes either decimal mark, like `parseMoney` — an Italian keypad offers only
+ * the comma. Unlike an amount, a share has no thousands to group, so `1,234`
+ * is a little over one.
+ *
+ * An empty field is no share at all. Null means it could not be read, which
+ * must not be mistaken for zero: that would charge the person nothing.
+ */
+export function parseWeight(input: string): number | null {
+  const value = Number(input.trim().replace(',', '.'));
+  return Number.isFinite(value) ? value : null;
+}
+
 /** `1250` → `"12.50"`. The form of an amount while it is being edited. */
 export function toAmountInput(cents: Cents): string {
   const sign = cents < 0 ? '-' : '';

@@ -63,12 +63,15 @@ export function authorOf(envelope: Envelope): DeviceId {
 }
 
 /**
- * The next free sequence number for a device.
+ * The sequence number after the highest a device has in this log.
  *
  * Derived from the log rather than stored separately, so there is no counter
  * that can drift out of step with the events it is supposed to describe.
+ *
+ * Only as good as the log it is given: once a group has been deleted the log
+ * no longer shows every number used, so the storage layer keeps a floor too.
  */
-export function nextSeq(envelopes: readonly Envelope[], deviceId: DeviceId): number {
+export function nextSeq(envelopes: readonly Pick<Envelope, 'id'>[], deviceId: DeviceId): number {
   let highest = -1;
   for (const envelope of envelopes) {
     const match = ENVELOPE_ID.exec(envelope.id);

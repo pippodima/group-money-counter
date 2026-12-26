@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { formatSigned, parseMoney, toAmountInput } from './money.js';
+import { formatSigned, parseMoney, parseWeight, toAmountInput } from './money.js';
 
 describe('parseMoney', () => {
   it('reads both decimal conventions', () => {
@@ -91,5 +91,26 @@ describe('formatSigned', () => {
 
   it('survives a currency code it does not recognise', () => {
     expect(formatSigned(1250, 'XYZ')).toContain('12.50');
+  });
+});
+
+describe('parseWeight', () => {
+  it('reads both decimal conventions', () => {
+    expect(parseWeight('0,5')).toBe(0.5);
+    expect(parseWeight('0.5')).toBe(0.5);
+    expect(parseWeight(' 2 ')).toBe(2);
+  });
+
+  it('never treats a separator as grouping, since a share is not an amount', () => {
+    expect(parseWeight('1,234')).toBe(1.234);
+  });
+
+  it('counts an empty field as no share', () => {
+    expect(parseWeight('')).toBe(0);
+  });
+
+  it('gives up on anything it cannot read, instead of calling it zero', () => {
+    expect(parseWeight('1,5,0')).toBeNull();
+    expect(parseWeight('half')).toBeNull();
   });
 });
