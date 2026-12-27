@@ -101,7 +101,7 @@ npm run dev        # localhost:5173/group-money-counter/
 ```
 
 ```bash
-npm test           # 249 tests
+npm test           # 273 tests
 npm run build      # typecheck → build → offline check
 npm run preview    # serve the built app, with the service worker live
 ```

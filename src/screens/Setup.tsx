@@ -34,8 +34,8 @@ export function Setup() {
     if (found.length > 0) return;
 
     setSaving(true);
-    await createGroup(name.trim(), currency.toUpperCase(), named);
-    navigate('/', true);
+    if (await createGroup(name.trim(), currency.toUpperCase(), named)) navigate('/', true);
+    else setSaving(false);
   }
 
   return (

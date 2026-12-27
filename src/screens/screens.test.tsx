@@ -210,6 +210,45 @@ describe('with a ledger', () => {
     expect(await screen.findByRole('heading', { name: 'Lisbon weekend' })).toBeDefined();
   });
 
+  it('stays on the expenses when an arrow is tapped with a finger', async () => {
+    await act(async () => {
+      await store.createGroup('Ski trip', 'CHF', ['Anna']);
+    });
+    await launch('/');
+    const next = await screen.findByRole('button', { name: /next group/i });
+
+    // A real tap is more than a click: the row underneath sees the pointer go
+    // down and up as well, and takes that for a tap of its own.
+    fireEvent.pointerDown(next, { clientX: 300, clientY: 20 });
+    fireEvent.pointerUp(next, { clientX: 300, clientY: 20 });
+    await act(async () => next.click());
+
+    expect(await screen.findByRole('heading', { name: 'Lisbon weekend' })).toBeDefined();
+    expect(window.location.hash).toBe('#/');
+  });
+
+  it('stays on the expenses when the title is swiped with a mouse', async () => {
+    await act(async () => {
+      await store.createGroup('Ski trip', 'CHF', ['Anna']);
+    });
+    await launch('/');
+    const name = await screen.findByRole('button', { name: 'Ski trip' });
+
+    // The name fills the row, so a mouse lets go of the button it pressed and
+    // the browser calls that a click, however far it travelled in between.
+    fireEvent.pointerDown(name, { clientX: 300, clientY: 20 });
+    fireEvent.pointerMove(name, { clientX: 200, clientY: 20 });
+    fireEvent.pointerUp(name, { clientX: 200, clientY: 20 });
+    await act(async () => name.click());
+
+    expect(await screen.findByRole('heading', { name: 'Lisbon weekend' })).toBeDefined();
+    expect(window.location.hash).toBe('#/');
+
+    // Only that one click is spoken for: a tap on the name still opens the list.
+    await act(async () => screen.getByRole('button', { name: 'Lisbon weekend' }).click());
+    expect(await screen.findByRole('heading', { name: 'Your groups' })).toBeDefined();
+  });
+
   it('hides the group arrows when there is only one', async () => {
     await launch('/');
     expect(screen.queryByRole('button', { name: /next group/i })).toBeNull();
@@ -357,6 +396,130 @@ describe('editing how an expense is split', () => {
 
     expect(screen.getByRole('alert').textContent).toMatch(/Sara/);
     expect(saved()?.split.mode).toBe('equal');
+  });
+});
+
+describe('when something goes wrong', () => {
+  beforeEach(seed);
+  afterEach(() => vi.restoreAllMocks());
+
+  function fillStorage() {
+    const refuse = () => {
+      throw new DOMException('full', 'QuotaExceededError');
+    };
+    vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(refuse);
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(refuse);
+  }
+
+  it('keeps the form open and says why when an expense cannot be saved', async () => {
+    await launch('/expense/e1');
+    fireEvent.change(await screen.findByDisplayValue('Pastéis de nata'), {
+      target: { value: 'Pastéis' },
+    });
+
+    fillStorage();
+    await act(async () => screen.getByRole('button', { name: /save changes/i }).click());
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/out of space/i);
+    // Still there, still typed in, and the button can be pressed again.
+    expect(screen.getByDisplayValue('Pastéis')).toBeDefined();
+    const button = await screen.findByRole('button', { name: /save changes/i });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('says why when a payment cannot be recorded', async () => {
+    await launch('/settle');
+    const [pay] = await screen.findAllByRole('button', { name: /mark paid/i });
+
+    fillStorage();
+    await act(async () => pay?.click());
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/out of space/i);
+    for (const button of screen.getAllByRole('button', { name: /mark paid/i })) {
+      expect((button as HTMLButtonElement).disabled).toBe(false);
+    }
+  });
+
+  it('lets the message be put away', async () => {
+    await launch('/members');
+    const [hide] = await screen.findAllByRole('button', { name: 'Hide' });
+
+    fillStorage();
+    await act(async () => hide?.click());
+    await screen.findByRole('alert');
+
+    await act(async () => screen.getByRole('button', { name: /dismiss/i }).click());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows a way out when a screen cannot be drawn', async () => {
+    // Versions before this one let such an expense in from a file, so it may
+    // already be on somebody's phone.
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await act(async () => {
+      await store.merge([
+        {
+          id: 'ffff:0',
+          hlc: '001700000000001-0000-ffff',
+          groupId: store.ledgerView().groupId as string,
+          body: {
+            t: 'expense.create',
+            expenseId: 'e2',
+            fields: {
+              description: 'Broken',
+              totalCents: 1000,
+              date: '2026-08-11',
+              payers: [{ memberId: 'm0', amountCents: 1000 }],
+              split: { mode: 'exact', amounts: { m0: 900 } },
+            },
+          },
+        },
+      ]);
+    });
+
+    await launch('/balances');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/could not be shown/i);
+
+    await act(async () => screen.getByRole('button', { name: /go to expenses/i }).click());
+    expect(await screen.findByText('Broken')).toBeDefined();
+  });
+});
+
+describe('asking the browser to keep the data', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'storage');
+  });
+
+  /** The browser's side of it, which jsdom does not have. */
+  function browserStorage(persisted: boolean) {
+    const persist = vi.fn(async () => true);
+    Object.defineProperty(navigator, 'storage', {
+      value: { persisted: async () => persisted, persist },
+      configurable: true,
+    });
+    return persist;
+  }
+
+  it('happens once there is something to keep', async () => {
+    const persist = browserStorage(false);
+    await seed();
+    await launch('/');
+    await waitFor(() => expect(persist).toHaveBeenCalledTimes(1));
+  });
+
+  it('waits until there is, so a first launch is not met with a prompt', async () => {
+    const persist = browserStorage(false);
+    await launch('/');
+    await screen.findByRole('button', { name: /start a new group/i });
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('does not ask again once granted', async () => {
+    const persist = browserStorage(true);
+    await seed();
+    await launch('/');
+    await screen.findByText('Pastéis de nata');
+    expect(persist).not.toHaveBeenCalled();
   });
 });
 

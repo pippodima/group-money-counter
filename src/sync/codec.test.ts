@@ -179,6 +179,18 @@ describe('decodeLog', () => {
     if (!result.ok) expect(result.problem).toMatch(/entry 1 of 1 is damaged/i);
   });
 
+  it('rejects a stamp from the end of time, just as a backup does', () => {
+    const payload = encodeLog([
+      {
+        id: 'aaaa:0',
+        hlc: '999999999999999-ffff-aaaa',
+        groupId: GROUP_ID,
+        body: { t: 'group.rename', name: 'Trip' },
+      },
+    ]);
+    expect(decodeLog(payload).ok).toBe(false);
+  });
+
   it('rejects something that is not a list of events', async () => {
     const { deflateSync } = await import('fflate');
     const payload = deflateSync(new TextEncoder().encode('{"not":"a list"}'));

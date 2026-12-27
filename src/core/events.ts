@@ -6,7 +6,9 @@
  * two phones a set union rather than a conflict-resolution problem.
  */
 
-import type { HlcString } from './hlc.js';
+import { type HlcString, isBeyondBelief } from './hlc.js';
+import { participantsOf } from './split.js';
+import { validateExpense, validateSettlement } from './validate.js';
 import type {
   DeviceId,
   ExpenseFields,
@@ -111,8 +113,9 @@ export function mergeEnvelopes(...logs: readonly (readonly Envelope[])[]): Envel
  * and a split whose parts don't add up would throw every time the balances
  * were computed.
  *
- * This checks *shape*, not meaning — that names refer to real members is
- * `validate.ts`'s job, and cannot be decided per-event anyway.
+ * Shape first, then the same rules a form applies before saving, so a file
+ * cannot hold an expense nobody could have typed. The one rule left out is
+ * that names refer to real members, which no single event can answer.
  */
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -120,8 +123,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 const isText = (value: unknown): value is string => typeof value === 'string';
 const isCents = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isInteger(value);
-const isDay = (value: unknown): value is string => isText(value) && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  typeof value === 'number' && Number.isSafeInteger(value);
 
 function isSplit(value: unknown): boolean {
   if (!isObject(value)) return false;
@@ -144,50 +146,82 @@ function isSplit(value: unknown): boolean {
 }
 
 function isExpenseFields(value: unknown): boolean {
-  return (
-    isObject(value) &&
-    isText(value['description']) &&
-    isCents(value['totalCents']) &&
-    isDay(value['date']) &&
-    Array.isArray(value['payers']) &&
-    value['payers'].every(
+  if (
+    !isObject(value) ||
+    !isText(value['description']) ||
+    !isCents(value['totalCents']) ||
+    !isText(value['date']) ||
+    !Array.isArray(value['payers']) ||
+    !value['payers'].every(
       (payer) => isObject(payer) && isText(payer['memberId']) && isCents(payer['amountCents']),
-    ) &&
-    isSplit(value['split'])
-  );
+    ) ||
+    !isSplit(value['split'])
+  ) {
+    return false;
+  }
+
+  const fields = value as unknown as ExpenseFields;
+  const named = [
+    ...fields.payers.map((payer) => payer.memberId),
+    ...participantsOf(fields.split),
+  ];
+  return validateExpense(fields, new Set(named)).length === 0;
 }
 
 function isSettlementFields(value: unknown): boolean {
-  return (
-    isObject(value) &&
-    isText(value['fromMemberId']) &&
-    isText(value['toMemberId']) &&
-    isCents(value['amountCents']) &&
-    isDay(value['date']) &&
-    isText(value['note'])
-  );
+  if (
+    !isObject(value) ||
+    !isText(value['fromMemberId']) ||
+    !isText(value['toMemberId']) ||
+    !isCents(value['amountCents']) ||
+    !isText(value['date']) ||
+    !isText(value['note'])
+  ) {
+    return false;
+  }
+
+  const fields = value as unknown as SettlementFields;
+  return validateSettlement(fields, new Set([fields.fromMemberId, fields.toMemberId])).length === 0;
 }
 
-function isPartialOf(value: unknown, whole: (candidate: unknown) => boolean): boolean {
+// A patch carries a subset of the fields, so it is checked by filling the gaps
+// with something known to be good and validating the result.
+
+const ANY_EXPENSE: ExpenseFields = {
+  description: 'any',
+  totalCents: 1,
+  date: '1970-01-01',
+  payers: [{ memberId: 'any', amountCents: 1 }],
+  split: { mode: 'equal', among: ['any'] },
+};
+
+const ANY_SETTLEMENT: SettlementFields = {
+  fromMemberId: 'any payer',
+  toMemberId: 'any payee',
+  amountCents: 1,
+  date: '1970-01-01',
+  note: '',
+};
+
+/**
+ * The fields that have to agree with each other.
+ *
+ * A patch brings all of them or none. With only some, whether the expense
+ * still adds up would depend on what the patch lands on, and after a merge
+ * that need not be the version it was written against. Together, whichever
+ * edit wins is one that adds up. The app has always written them together.
+ */
+const AMOUNTS = ['totalCents', 'payers', 'split'];
+
+function isExpensePatch(value: unknown): boolean {
   if (!isObject(value)) return false;
-  // A patch carries a subset of the fields, so it is checked by filling the
-  // gaps with a known-good skeleton and validating the result.
-  const skeleton = whole === isExpenseFields
-    ? {
-        description: '',
-        totalCents: 0,
-        date: '1970-01-01',
-        payers: [],
-        split: { mode: 'equal', among: [] },
-      }
-    : {
-        fromMemberId: '',
-        toMemberId: '',
-        amountCents: 0,
-        date: '1970-01-01',
-        note: '',
-      };
-  return whole({ ...skeleton, ...value });
+  const given = AMOUNTS.filter((field) => field in value).length;
+  if (given !== 0 && given !== AMOUNTS.length) return false;
+  return isExpenseFields({ ...ANY_EXPENSE, ...value });
+}
+
+function isSettlementPatch(value: unknown): boolean {
+  return isObject(value) && isSettlementFields({ ...ANY_SETTLEMENT, ...value });
 }
 
 export function isEvent(value: unknown): value is Event {
@@ -207,13 +241,13 @@ export function isEvent(value: unknown): value is Event {
     case 'expense.create':
       return isText(value['expenseId']) && isExpenseFields(value['fields']);
     case 'expense.update':
-      return isText(value['expenseId']) && isPartialOf(value['patch'], isExpenseFields);
+      return isText(value['expenseId']) && isExpensePatch(value['patch']);
     case 'expense.delete':
       return isText(value['expenseId']);
     case 'settlement.create':
       return isText(value['settlementId']) && isSettlementFields(value['fields']);
     case 'settlement.update':
-      return isText(value['settlementId']) && isPartialOf(value['patch'], isSettlementFields);
+      return isText(value['settlementId']) && isSettlementPatch(value['patch']);
     case 'settlement.delete':
       return isText(value['settlementId']);
     default:
@@ -234,6 +268,16 @@ export function isEnvelope(value: unknown): value is Envelope {
     value['groupId'] !== '' &&
     isEvent(value['body'])
   );
+}
+
+/**
+ * The first entry of an incoming log that must not be stored, or -1.
+ *
+ * Every way in goes through here — file, invite or scan — and a log with one
+ * bad entry is refused whole.
+ */
+export function firstDamaged(log: readonly unknown[], wallMillis: number): number {
+  return log.findIndex((entry) => !isEnvelope(entry) || isBeyondBelief(entry.hlc, wallMillis));
 }
 
 /**

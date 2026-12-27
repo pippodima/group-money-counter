@@ -84,6 +84,11 @@ tried and abandoned, and what's still nagging.
 | D63 | Ids are allocated inside the IndexedDB transaction that writes the events | Overlapping read-write transactions run one at a time, across tabs too, so two writers cannot be given the same number | 15 |
 | D64 | A write that lands after the tap that caused it names its group | The undo window outlives a group switch, and "the open group" is a different one by then | 15 |
 | D65 | "Pay who paid" cancels debts that run in a circle | Otherwise it asks for payments in a group where everybody is square. Refines D23: payments only shrink, so nobody is sent to someone new | 15 |
+| D66 | Incoming expenses and payments must pass the rules a form applies, not just have the right shape | A split that doesn't add up was stored for good, then threw on every screen with a balance. Extends D35 | 16 |
+| D67 | A patch carries the total, the payers and the split together, or none of them | With only some, whether it adds up depends on what it lands on after a merge. Together, whichever edit wins is a consistent one | 16 |
+| D68 | A stamp more than a century ahead of the wall clock is refused | Observing it moves this phone's clock to the end of its range, after which nothing can be saved | 16 |
+| D69 | Store writes report their own failure and return whether they worked; they do not throw | Most changes are a tap that nothing waits on, so a rejection reached nobody | 16 |
+| D70 | Persistent storage is requested once there is a group, not on first launch | Some browsers ask the user, and a prompt before there is anything to keep is about nothing | 16 |
 
 ---
 
@@ -1096,3 +1101,72 @@ them: deletion and numbering, undo and switching, settling one way and looking t
 
 The two-phone hardware test, now that throwaway groups are safe. Then M5 — where the one-off
 new id (D62) means an expense from before the update looks like another phone's.
+
+
+---
+
+## Entry 16 — 2026-12-26 · Bad files, failed writes, and a tap that did two things
+
+The five medium findings from the same read-through as entry 15.
+
+### The arrows went somewhere else as well
+
+Tapping ‹ or › switched group and then opened the group list. The arrows sit inside the
+swipeable row, and the row treats any press that didn't travel as a tap on the name. The test
+used `click()`, which sends no pointer events, so the row never saw a thing.
+
+Trying it in a browser turned up a sibling: swiping the title *with a mouse* did the same. The
+name fills the row, so press and release land on the same button and the browser calls it a
+click. The click after a drag is now swallowed.
+
+### A file could be well-formed and still wrong
+
+Imports were checked for shape and deliberately not for meaning (D35, and a comment in
+`events.ts` saying so). A split of 9.00 on a total of 10.00 therefore got in, and then Balances,
+Settle up and People all threw. Incoming expenses now go through `validateExpense`, exactly as
+typed ones do (**D66**), and a patch has to bring all of its amounts or none (**D67**). The app
+has only ever written them together, which the history confirms, so nothing real is refused.
+
+The stamp was the nastier one. A single event from the end of the HLC range pulled the local
+clock up with it, and from then on `encodeHlc` threw: no saving, in any group. A fixed limit
+was the first idea and is wrong. Whatever is accepted is what this phone stamps next, so an
+event sitting right at the limit would push our own events over it, and every other phone would
+refuse *us*. A limit relative to the wall clock moves on by itself. It is a century so that no
+phone that merely has the wrong date is ever cut off (**D68**).
+
+Known and left alone:
+
+- An event already stored that doesn't add up can be corrected by editing it, but it stays in
+  the log, so that group can no longer be shared or restored from a backup. It takes a
+  hand-edited file imported before today to get there.
+- A forged file could claim ids belonging to *this* device with an enormous sequence number.
+  That needs somebody in the group acting on purpose, and D14's threat model does not cover it.
+
+### Failures nobody heard about
+
+When a write failed the button stayed on "Saving…" and nothing said why. The store now catches
+its own failures, puts the reason in the view, and returns whether it worked (**D69**). One
+notice shows it on every screen, and forms stay open with what was typed still in them.
+
+Letting the store throw and wrapping each caller was the alternative. There are a dozen
+callers, most of them a bare `onClick`, and the next one written would have been silent again.
+
+The notice says "try again", so trying again has to be able to work. The database handle was
+cached for the life of the page, so a dropped connection failed every later write. It is now
+forgotten when the browser closes it, and the next write opens a new one.
+
+There is also an error boundary now. Without one, a screen that threw took the whole app to a
+blank page. It does not offer a backup: if the cause is an expense that doesn't add up, the
+backup would be refused on the way back in.
+
+### Asking to be kept
+
+`navigator.storage.persist()` existed only behind a button on `#/probe`, a page nobody opens.
+It is now requested once there is a group (**D70**). The home-screen exemption (D40) still does
+the real work on iOS; this is mostly for Android and desktop.
+
+### Next
+
+Unchanged: the two-phone hardware test, which also settles the two open questions a desk cannot
+— whether the camera needs a higher resolution, and whether Android's share sheet accepts a
+`.json` invite. Then M5.

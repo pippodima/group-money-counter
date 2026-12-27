@@ -67,8 +67,11 @@ function checkSplit(
       const weights = Object.values(split.weights);
       if (weights.some((weight) => !Number.isFinite(weight) || weight < 0)) {
         problems.push('Shares must be zero or more.');
-      } else if (weights.reduce((sum, weight) => sum + weight, 0) <= 0) {
-        problems.push('Shares must add up to more than zero.');
+      } else {
+        const sum = weights.reduce((total, weight) => total + weight, 0);
+        if (sum <= 0) problems.push('Shares must add up to more than zero.');
+        // `apportion` multiplies the two, and infinity has no share of itself.
+        else if (!Number.isFinite(sum * totalCents)) problems.push('Those shares are too large.');
       }
       break;
     }

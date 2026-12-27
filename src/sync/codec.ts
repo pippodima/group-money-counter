@@ -16,7 +16,7 @@
  */
 
 import { deflateSync, inflateSync } from 'fflate';
-import { type Envelope, isEnvelope } from '../core/events.js';
+import { type Envelope, firstDamaged } from '../core/events.js';
 
 /** 'G','M' — lets a foreign QR code be rejected before anything else is read. */
 const MAGIC = Uint8Array.of(0x47, 0x4d);
@@ -79,7 +79,7 @@ export function decodeLog(payload: Uint8Array): Decoded<Envelope[]> {
 
   // Same rule as an imported file: nothing from outside this device enters an
   // append-only log unvalidated, and a damaged batch is refused whole.
-  const bad = raw.findIndex((event) => !isEnvelope(event));
+  const bad = firstDamaged(raw, Date.now());
   if (bad !== -1) {
     return { ok: false, problem: `Entry ${bad + 1} of ${raw.length} is damaged, so nothing was added.` };
   }

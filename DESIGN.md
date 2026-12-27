@@ -137,6 +137,9 @@ type Event =
   | { t: 'settlement.delete'; settlementId: string };
 ```
 
+`totalCents`, `payers` and `split` have to agree with each other, so an `expense.update` carries
+all three or none. Whichever edit wins a merge is then one that adds up.
+
 ### Hybrid logical clock
 
 Phone clocks drift, and two devices *will* disagree about which edit came last. A hybrid
@@ -438,6 +441,8 @@ web apps added to the Home Screen are exempt from that cap. **This plan depends 
 exemption, so verify it on a real iPhone in Phase 0** — before there is anything to lose —
 rather than discovering it after a trip.
 
+Everywhere else, `navigator.storage.persist()` is requested as soon as there is a group to keep.
+
 Either way: ship export as a prominent, nagging feature, not a settings-menu afterthought.
 
 ### Export / import
@@ -449,6 +454,17 @@ Either way: ship export as a prominent, nagging feature, not a settings-menu aft
 Import runs the **same merge path as QR sync**. This is deliberate: it means the riskiest
 code in the project gets exercised every time anyone takes a backup, instead of only during
 the sync flow.
+
+Nothing from outside is stored unless every event in it passes, whether it came from a file or a
+scan. That means the right shape, the same rules the forms apply (amounts that add up, real
+dates, payments between two people), and a stamp no more than a century ahead of this phone's
+clock. The last one matters because observing a stamp moves the local clock up to it, and one
+from the end of the range would leave nothing further to stamp.
+
+### When a write fails
+
+The store reports it in `LedgerView.failure` and returns `false` or `undefined`; it does not
+throw. The app shows the reason on whatever screen is open, and forms keep what was typed.
 
 ### PWA
 

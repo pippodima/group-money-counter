@@ -22,6 +22,13 @@ const settlement = (overrides: Partial<SettlementFields> = {}): SettlementFields
   ...overrides,
 });
 
+describe('shares too large to multiply', () => {
+  it('are refused, since the split would come out infinite', () => {
+    const split = { mode: 'weights', weights: { m0: 1e308, m1: 1 }, display: 'shares' } as const;
+    expect(validateExpense(expense({ split }), KNOWN)).toHaveLength(1);
+  });
+});
+
 describe('isValidDay', () => {
   it('accepts real dates', () => {
     for (const day of ['2026-08-11', '2024-02-29', '2000-02-29', '1999-12-31']) {

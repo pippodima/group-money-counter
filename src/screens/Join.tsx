@@ -17,7 +17,6 @@ import { Problems, Screen } from '../ui/Chrome.js';
 import { Scanner } from '../ui/Scanner.js';
 import { describeMerge } from './Sync.js';
 import type { Envelope } from '../core/events.js';
-import type { MergeResult } from '../store/ledger.js';
 
 type Stage =
   | { at: 'choose' }
@@ -32,7 +31,11 @@ export function Join() {
 
   /** Both routes end here: same merge, same validation, same reporting. */
   async function accept(envelopes: readonly Envelope[]) {
-    const result: MergeResult = await merge(envelopes);
+    const result = await merge(envelopes);
+    if (!result) {
+      setStage({ at: 'choose' });
+      return;
+    }
 
     if (!result.groupId) {
       setStage({ at: 'refused', problem: 'You already have everything from that invite.' });

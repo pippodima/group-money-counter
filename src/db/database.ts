@@ -45,6 +45,12 @@ export function db(): Promise<IDBPDatabase<Schema>> {
       events.createIndex('by-group-hlc', ['groupId', 'hlc']);
       database.createObjectStore('meta');
     },
+    // Browsers may drop the connection under a running app. Forgetting it
+    // makes the next call open a new one; otherwise every write until the
+    // next launch would fail against a dead handle.
+    terminated() {
+      handle = undefined;
+    },
   });
   return handle;
 }

@@ -7,10 +7,10 @@
  * Those are the failures that would only ever show up on a phone.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // Installs IDBRequest, IDBKeyRange and friends as globals, which `idb` needs.
 import 'fake-indexeddb/auto';
-import { IDBFactory } from 'fake-indexeddb';
+import { forceCloseDatabase, IDBFactory } from 'fake-indexeddb';
 import { balances } from '../core/balances.js';
 import { decodeHlc } from '../core/hlc.js';
 
@@ -170,7 +170,7 @@ describe('event ids', () => {
     const lisbon = await anna.createGroup('Lisbon', 'EUR', ['Anna', 'Marco', 'Sara']);
 
     await marco.merge(anna.activeEnvelopes());
-    await marco.setActiveGroup(lisbon);
+    await marco.setActiveGroup(lisbon as string);
 
     const { state } = marco.ledgerView();
     expect(state.group?.name).toBe('Lisbon');
@@ -252,6 +252,68 @@ describe('event ids', () => {
 
     const reopened = await relaunch();
     expect(reopened.ledgerView().state.expenses.map((expense) => expense.id)).toEqual(['e1', 'e2']);
+  });
+});
+
+describe('a write that fails', () => {
+  let store: Store;
+
+  beforeEach(async () => {
+    store = await newDevice();
+    await seedGroup(store);
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  /** Every write is refused, as when the phone has no space left. */
+  function fillStorage() {
+    const refuse = () => {
+      throw new DOMException('full', 'QuotaExceededError');
+    };
+    vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(refuse);
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(refuse);
+  }
+
+  it('says so, and leaves the ledger as it was', async () => {
+    fillStorage();
+
+    expect(await store.append(dinner)).toBe(false);
+
+    expect(store.ledgerView().failure).toMatch(/out of space/i);
+    expect(store.ledgerView().state.expenses).toEqual([]);
+  });
+
+  it('stops saying so once a write goes through', async () => {
+    fillStorage();
+    await store.append(dinner);
+    vi.restoreAllMocks();
+
+    expect(await store.append(dinner)).toBe(true);
+    expect(store.ledgerView().failure).toBeUndefined();
+    expect(store.ledgerView().state.expenses).toHaveLength(1);
+  });
+
+  it('reports a merge that could not be stored', async () => {
+    const other = await newDevice();
+    await other.createGroup('Ski trip', 'CHF', ['Sara']);
+    const incoming = other.activeEnvelopes();
+
+    fillStorage();
+
+    expect(await store.merge(incoming)).toBeUndefined();
+    expect(store.ledgerView().failure).toBeDefined();
+    expect(store.ledgerView().groups).toHaveLength(1);
+  });
+
+  it('is not the end of it when the browser drops the database', async () => {
+    // Without reopening, every write from here to the next launch would fail.
+    const { db } = await import('../db/database.js');
+    const { unwrap } = await import('idb');
+    forceCloseDatabase(unwrap(await db()) as never);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(await store.append(dinner)).toBe(true);
+    expect((await relaunch()).ledgerView().state.expenses).toHaveLength(1);
   });
 });
 
@@ -433,10 +495,10 @@ describe('several groups on one device', () => {
     const joiner = await newDevice();
     const result = await joiner.merge(shared);
 
-    expect(result.isNewGroup).toBe(true);
-    expect(result.groupId).toBe(store.ledgerView().groupId);
+    expect(result?.isNewGroup).toBe(true);
+    expect(result?.groupId).toBe(store.ledgerView().groupId);
 
-    await joiner.setActiveGroup(result.groupId as string);
+    await joiner.setActiveGroup(result?.groupId as string);
     expect(joiner.ledgerView().state.group?.name).toBe('Lisbon');
     expect(joiner.ledgerView().state.members).toHaveLength(2);
   });
@@ -448,7 +510,7 @@ describe('several groups on one device', () => {
     const staying = store.ledgerView().groupId;
     const result = await store.merge(other.activeEnvelopes());
 
-    expect(result.isNewGroup).toBe(true);
+    expect(result?.isNewGroup).toBe(true);
     expect(store.ledgerView().groupId).toBe(staying);
     expect(store.ledgerView().groups).toHaveLength(2);
   });

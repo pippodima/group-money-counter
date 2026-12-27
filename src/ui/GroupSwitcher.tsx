@@ -17,6 +17,8 @@ export function GroupSwitcher({ subtitle }: { subtitle?: string | undefined }) {
   const { groups, groupId, state } = useLedger();
   const [drag, setDrag] = useState(0);
   const origin = useRef<{ x: number; y: number } | undefined>(undefined);
+  /** Set when a drag ends, until the click a mouse sends after it. */
+  const dragged = useRef(false);
 
   const index = groups.findIndex((group) => group.id === groupId);
   const alone = groups.length < 2;
@@ -33,6 +35,7 @@ export function GroupSwitcher({ subtitle }: { subtitle?: string | undefined }) {
         className="switcher-row"
         style={{ transform: `translateX(${drag}px)` }}
         onPointerDown={(event) => {
+          dragged.current = false;
           if (alone) return;
           origin.current = { x: event.clientX, y: event.clientY };
         }}
@@ -51,12 +54,21 @@ export function GroupSwitcher({ subtitle }: { subtitle?: string | undefined }) {
           if (!from) return;
 
           const dx = event.clientX - from.x;
+          dragged.current = Math.abs(dx) >= 6;
           if (Math.abs(dx) >= THRESHOLD) go(dx < 0 ? 1 : -1);
-          else if (Math.abs(dx) < 6) navigate('/groups');
+          // An arrow does its own thing when tapped; only the rest of the row
+          // opens the list. A swipe may still start on one.
+          else if (!dragged.current && !(event.target as Element).closest('.switcher-arrow')) {
+            navigate('/groups');
+          }
         }}
         onPointerCancel={() => {
           origin.current = undefined;
           setDrag(0);
+        }}
+        onClickCapture={(event) => {
+          if (dragged.current) event.stopPropagation();
+          dragged.current = false;
         }}
       >
         {!alone && (

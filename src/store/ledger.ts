@@ -7,6 +7,11 @@
  *
  * Every mutation goes through `appendTo`, which stamps events with the local
  * clock, writes them, and refolds. There is no other way to change state.
+ *
+ * A write that fails does not throw. It puts the reason in `failure`, which
+ * the app shows wherever the user is, and tells its caller with `false` or
+ * `undefined`. Most changes are a tap with nothing waiting on it, and a
+ * rejection there would reach nobody.
  */
 
 import { useSyncExternalStore } from 'react';
@@ -42,7 +47,10 @@ export interface LedgerView {
   deviceId: string;
   /** Events in the active group. */
   eventCount: number;
+  /** Why the ledger could not be opened at all. */
   error: string | undefined;
+  /** Why the last change was not saved. Cleared by the next one that is. */
+  failure: string | undefined;
 }
 
 /** Remembers which group was open, so a relaunch returns to it. */
@@ -52,6 +60,7 @@ let envelopes: Envelope[] = [];
 let clock: Hlc = initialHlc('0');
 let deviceId = '';
 let groupId: GroupId | undefined;
+let failure: string | undefined;
 
 let view: LedgerView = {
   ready: false,
@@ -61,11 +70,12 @@ let view: LedgerView = {
   deviceId: '',
   eventCount: 0,
   error: undefined,
+  failure: undefined,
 };
 
 const listeners = new Set<() => void>();
 
-function publish(error?: string): void {
+function publish(): void {
   // core's groupsIn sorts by id, which is canonical but random-looking — ids
   // are random hex, so the list order would shuffle between groups. Ordering
   // by each group's earliest event puts them in the order they were started.
@@ -105,9 +115,33 @@ function publish(error?: string): void {
     eventCount: groupId
       ? envelopes.filter((envelope) => envelope.groupId === groupId).length
       : 0,
-    error,
+    error: undefined,
+    failure,
   };
   for (const listener of listeners) listener();
+}
+
+/** Runs a write, and if it fails says so instead of throwing. */
+async function saving<T>(write: () => Promise<T>): Promise<T | undefined> {
+  try {
+    const result = await write();
+    if (failure !== undefined) dismissFailure();
+    return result;
+  } catch (cause) {
+    failure =
+      cause instanceof DOMException && cause.name === 'QuotaExceededError'
+        ? 'Not saved: this phone is out of space. Free some up, then try again.'
+        : `Not saved. Try again, and if it keeps happening close the app and reopen it. (${
+            cause instanceof Error ? cause.message : String(cause)
+          })`;
+    publish();
+    return undefined;
+  }
+}
+
+export function dismissFailure(): void {
+  failure = undefined;
+  publish();
 }
 
 /** Random lowercase hex. Short on purpose — ids ride along in every QR frame. */
@@ -148,8 +182,16 @@ export async function initLedger(): Promise<void> {
 /** Switches which group the app is looking at, and remembers the choice. */
 export async function setActiveGroup(id: GroupId): Promise<void> {
   groupId = id;
-  await setMeta(ACTIVE_GROUP, id);
   publish();
+  await rememberGroup();
+}
+
+/**
+ * Kept apart from the writes it follows. By then those are on disk, and
+ * reporting them as failed would have somebody enter the same expense twice.
+ */
+async function rememberGroup(): Promise<void> {
+  await saving(() => setMeta(ACTIVE_GROUP, groupId));
 }
 
 /**
@@ -158,14 +200,16 @@ export async function setActiveGroup(id: GroupId): Promise<void> {
  * The id is minted here and named explicitly, so that the very first events
  * already belong to it — otherwise creating a second group would file its
  * `group.init` under the first.
+ *
+ * Returns the id, or undefined if the group could not be saved.
  */
 export async function createGroup(
   name: string,
   currency: string,
   memberNames: readonly string[],
-): Promise<GroupId> {
+): Promise<GroupId | undefined> {
   const id = newId();
-  await appendTo(
+  const saved = await appendTo(
     id,
     { t: 'group.init', name, currency },
     ...memberNames.map((memberName): Event => ({
@@ -174,6 +218,7 @@ export async function createGroup(
       name: memberName,
     })),
   );
+  if (!saved) return undefined;
   await setActiveGroup(id);
   return id;
 }
@@ -184,28 +229,25 @@ export async function createGroup(
  * Local only, and irreversible here — but not globally: anyone else still
  * holding the group can hand it back through a sync, and a backup file will
  * restore it. Callers should say so before asking.
+ *
+ * Returns how many events went, or undefined if the group is still there.
  */
-export async function deleteGroup(id: GroupId): Promise<number> {
-  const removed = await deleteGroupEvents(id);
+export async function deleteGroup(id: GroupId): Promise<number | undefined> {
+  const removed = await saving(() => deleteGroupEvents(id));
+  if (removed === undefined) return undefined;
+
+  // publish() falls back to the oldest remaining group when the open one has
+  // gone; remember that choice so a relaunch does not land somewhere else.
   envelopes = envelopes.filter((envelope) => envelope.groupId !== id);
-
-  if (groupId === id) {
-    groupId = undefined;
-    await setMeta(ACTIVE_GROUP, undefined);
-  }
-
   publish();
-
-  // publish() falls back to the oldest remaining group; remember that choice
-  // so a relaunch does not land somewhere else.
-  if (view.groupId !== undefined) await setMeta(ACTIVE_GROUP, view.groupId);
+  await rememberGroup();
 
   return removed;
 }
 
 /** Appends events to the group on screen, or to a new one if there is none. */
-export async function append(...events: readonly Event[]): Promise<void> {
-  await appendTo(groupId ?? newId(), ...events);
+export async function append(...events: readonly Event[]): Promise<boolean> {
+  return appendTo(groupId ?? newId(), ...events);
 }
 
 /**
@@ -216,25 +258,28 @@ export async function append(...events: readonly Event[]): Promise<void> {
  *
  * Anything written later than the tap that caused it must come through here
  * rather than `append`: by then the group on screen may be a different one.
+ *
+ * True once the events are on disk. False means none of them are.
  */
-export async function appendTo(target: GroupId, ...events: readonly Event[]): Promise<void> {
-  if (events.length === 0) return;
+export async function appendTo(target: GroupId, ...events: readonly Event[]): Promise<boolean> {
+  if (events.length === 0) return true;
 
-  const fresh = await appendOwnEvents((id, firstSeq) => {
-    deviceId = id;
-    clock = { ...clock, node: id };
-    return events.map((body, i): Envelope => {
-      clock = hlcSend(clock, Date.now());
-      return { id: envelopeId(id, firstSeq + i), hlc: encodeHlc(clock), groupId: target, body };
-    });
-  });
+  const fresh = await saving(() =>
+    appendOwnEvents((id, firstSeq) => {
+      deviceId = id;
+      clock = { ...clock, node: id };
+      return events.map((body, i): Envelope => {
+        clock = hlcSend(clock, Date.now());
+        return { id: envelopeId(id, firstSeq + i), hlc: encodeHlc(clock), groupId: target, body };
+      });
+    }),
+  );
+  if (!fresh) return false;
 
   envelopes = [...envelopes, ...fresh];
-  if (groupId === undefined) {
-    groupId = target;
-    await setMeta(ACTIVE_GROUP, target);
-  }
-  publish();
+  if (groupId === undefined) await setActiveGroup(target);
+  else publish();
+  return true;
 }
 
 /** What a merge actually changed, for reporting back to the user. */
@@ -268,8 +313,10 @@ const NOTHING_MERGED: MergeResult = {
  * Deciding whether a log *should* be merged — whether it belongs to this
  * group at all — is the caller's business, because an import and a scan want
  * to ask the user different things about it.
+ *
+ * Returns undefined if it could not be stored, in which case none of it was.
  */
-export async function merge(incoming: readonly Envelope[]): Promise<MergeResult> {
+export async function merge(incoming: readonly Envelope[]): Promise<MergeResult | undefined> {
   const known = new Set(envelopes.map((envelope) => envelope.id));
   const fresh = incoming.filter((envelope) => !known.has(envelope.id));
   if (fresh.length === 0) return NOTHING_MERGED;
@@ -284,7 +331,7 @@ export async function merge(incoming: readonly Envelope[]): Promise<MergeResult>
   const now = Date.now();
   for (const envelope of fresh) clock = hlcReceive(clock, decodeHlc(envelope.hlc), now);
 
-  await appendEvents(fresh);
+  if (!(await saving(() => appendEvents(fresh)))) return undefined;
   envelopes = [...envelopes, ...fresh];
   publish();
 

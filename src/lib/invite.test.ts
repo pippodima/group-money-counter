@@ -66,9 +66,9 @@ describe('the invite file', () => {
     if (!parsed.ok) return;
 
     const result = await guest.merge(parsed.backup.events);
-    expect(result.isNewGroup).toBe(true);
+    expect(result?.isNewGroup).toBe(true);
 
-    await guest.setActiveGroup(result.groupId as string);
+    await guest.setActiveGroup(result?.groupId as string);
     expect(guest.ledgerView().state.group?.name).toBe('Lisbon weekend');
     expect(guest.ledgerView().state.expenses).toHaveLength(1);
     expect([...balances(guest.ledgerView().state)]).toEqual([
@@ -124,7 +124,7 @@ describe('the invite file', () => {
     // Opening the same invite again is a no-op, not a duplicate group.
     const second = await guest.merge(parsed.backup.events);
 
-    expect(second.events).toBe(0);
+    expect(second?.events).toBe(0);
     expect(guest.ledgerView().groups).toHaveLength(1);
   });
 });

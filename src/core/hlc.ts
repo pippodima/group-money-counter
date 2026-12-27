@@ -115,6 +115,28 @@ export function hlcReceive(local: Hlc, remote: Hlc, wallMillis: number): Hlc {
   return normalise(millis, counter, local.node);
 }
 
+/** A hundred years, near enough. */
+const CENTURY = 100 * 365 * 24 * 60 * 60 * 1000;
+
+/**
+ * Whether a stamp is too far ahead of the wall clock to be anybody's clock.
+ *
+ * Observing a stamp pulls the local clock up to it (`hlcReceive`), so one from
+ * the end of the range leaves nowhere to go: `encodeHlc` throws from then on
+ * and the phone can never write again.
+ *
+ * The limit follows the wall clock rather than sitting at a fixed date, since
+ * whatever is accepted here is what this phone stamps next. At a fixed limit
+ * the next stamp could be one too far for everybody else.
+ *
+ * It is a century because being wrong about a real phone would cut somebody
+ * off from their group. A clock set to the wrong year is well inside it, and
+ * so is this phone's own clock having fallen back to 1970.
+ */
+export function isBeyondBelief(encoded: HlcString, wallMillis: number): boolean {
+  return decodeHlc(encoded).millis > wallMillis + CENTURY;
+}
+
 /** The clock a device starts life with. */
 export function initialHlc(node: string): Hlc {
   return { millis: 0, counter: 0, node };

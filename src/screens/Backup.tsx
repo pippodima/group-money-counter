@@ -65,7 +65,8 @@ export function Backup() {
 
       // A backup from another group is welcome now that several can live
       // side by side — it simply arrives as one more group on the device.
-      setOutcome({ kind: 'merged', result: await merge(parsed.backup.events) });
+      const result = await merge(parsed.backup.events);
+      if (result) setOutcome({ kind: 'merged', result });
     } catch (cause) {
       setOutcome({
         kind: 'refused',

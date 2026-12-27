@@ -151,6 +151,21 @@ describe('refusing bad files', () => {
     expect(refuse(text)).toMatch(/damaged/i);
   });
 
+  it('rejects a stamp from the end of time, which would stop anything being saved', () => {
+    const text = JSON.stringify({
+      format: BACKUP_FORMAT,
+      events: [
+        {
+          id: 'aaaa:0',
+          hlc: '999999999999999-ffff-aaaa',
+          groupId: 'g1',
+          body: { t: 'group.init', name: 'Trip', currency: 'EUR' },
+        },
+      ],
+    });
+    expect(refuse(text)).toMatch(/entry 1 of 1 is damaged/i);
+  });
+
   it('refuses a file holding more than one group', () => {
     const event = (groupId: string, id: string) => ({
       id,

@@ -1160,6 +1160,20 @@ input[type='file'] {
   }
 }
 
+/* Same place as the undo bar, but it stays until dismissed and must be read
+   in full, so the text wraps. */
+.undobar.failure {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  font-size: 14px;
+  z-index: 10;
+}
+
+.undobar.failure button {
+  color: inherit;
+}
+
 /* ----------------------------------------------------- destructive things */
 
 .danger-zone {

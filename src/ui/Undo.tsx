@@ -22,7 +22,7 @@ export interface Pending {
   description: string;
 }
 
-export function usePendingDelete(commit: (pending: Pending) => void | Promise<void>) {
+export function usePendingDelete(commit: (pending: Pending) => Promise<unknown>) {
   const [pending, setPending] = useState<Pending | undefined>();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const latest = useRef(commit);

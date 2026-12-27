@@ -107,7 +107,8 @@ export function Sync() {
           hint="Point this at the other phone's screen."
           onCancel={() => setStage({ at: 'choose' })}
           onScanned={async (envelopes) => {
-            setStage({ at: 'merged', result: await merge(envelopes) });
+            const result = await merge(envelopes);
+            setStage(result ? { at: 'merged', result } : { at: 'choose' });
           }}
         />
       )}

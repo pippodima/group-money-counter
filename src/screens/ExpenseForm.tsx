@@ -184,15 +184,15 @@ export function ExpenseForm({ expenseId }: { expenseId?: string | undefined }) {
     const event: Event = existing
       ? { t: 'expense.update', expenseId: existing.id, patch: fields }
       : { t: 'expense.create', expenseId: newId(), fields };
-    await append(event);
-    navigate('/', true);
+    if (await append(event)) navigate('/', true);
+    else setSaving(false);
   }
 
   async function remove() {
     if (!existing) return;
     setSaving(true);
-    await append({ t: 'expense.delete', expenseId: existing.id });
-    navigate('/', true);
+    if (await append({ t: 'expense.delete', expenseId: existing.id })) navigate('/', true);
+    else setSaving(false);
   }
 
   return (

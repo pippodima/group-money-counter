@@ -11,7 +11,7 @@
  * nothing else.
  */
 
-import { type Envelope, isEnvelope } from '../core/events.js';
+import { type Envelope, firstDamaged } from '../core/events.js';
 
 /** Bumped only when older readers could not make sense of a newer file. */
 export const BACKUP_FORMAT = 'gmc/1';
@@ -87,7 +87,7 @@ export function parseBackup(text: string): ParseResult {
   }
 
   const events = record['events'];
-  const bad = events.findIndex((event) => !isEnvelope(event));
+  const bad = firstDamaged(events, Date.now());
   if (bad !== -1) {
     return {
       ok: false,

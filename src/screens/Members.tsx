@@ -27,7 +27,7 @@ export function Members() {
     }
     setProblems([]);
     setAdding('');
-    await append({ t: 'member.add', memberId: newId(6), name });
+    if (!(await append({ t: 'member.add', memberId: newId(6), name }))) setAdding(name);
   }
 
   async function rename(memberId: string, name: string) {
@@ -124,8 +124,8 @@ export function Members() {
                 type="button"
                 className="danger-solid"
                 onClick={async () => {
-                  await deleteGroup(groupId as string);
-                  navigate('/groups');
+                  const removed = await deleteGroup(groupId as string);
+                  if (removed !== undefined) navigate('/groups');
                 }}
               >
                 Delete {state.group?.name} permanently
